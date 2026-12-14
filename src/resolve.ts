@@ -11,6 +11,8 @@ export interface ResolveInput {
   isFile: (path: string) => boolean;
   /** The real path of a folder, links and short names resolved (see realPath); may throw. */
   realpath: (path: string) => string;
+  /** A folder's file identity, the same for every spelling of it, or null when unknown (see folderIdentity); may throw. */
+  identity: (path: string) => string | null;
 }
 
 /** `\\?\` and `\\.\` paths (either slash): Win32 device paths that skip normal path handling. */
@@ -31,14 +33,17 @@ const pathApi = (platform: NodeJS.Platform) => (platform === "win32" ? win32 : p
  * compares real paths as well as spellings, so a symlink, junction or 8.3 short
  * name that leads into a workspace folder is skipped too (realpath throwing
  * leaves the spelling alone to decide), and on Windows `\\?\` and `\\.\`
- * device-path entries are dropped outright.
+ * device-path entries are dropped outright. Real paths miss one spelling:
+ * Windows leaves a UNC path to a local folder (`\\localhost\C$\...`,
+ * `\\127.0.0.1\C$\...`) as it is, so an entry is also skipped when it or one
+ * of its parent folders has the file identity of a workspace folder.
  *
  * On Windows variable names are matched case-insensitively (`Path`, `PathExt`),
  * only names with a PATHEXT extension are tried (not the extensionless script
  * npm writes for Git Bash), and one pair of surrounding quotes is removed from
  * an entry, as cmd.exe does.
  */
-export function findCloudpin({ env, platform, workspaceFolders, isFile, realpath }: ResolveInput): string | null {
+export function findCloudpin({ env, platform, workspaceFolders, isFile, realpath, identity }: ResolveInput): string | null {
   const win = platform === "win32";
   const p = pathApi(platform);
   const get = (key: string) => (win ? Object.entries(env).find(([k]) => k.toUpperCase() === key)?.[1] : env[key]);
@@ -49,11 +54,39 @@ export function findCloudpin({ env, platform, workspaceFolders, isFile, realpath
       return path;
     }
   };
+  // Each folder is looked up at most once per call, however many PATH entries share it.
+  const ids = new Map<string, string | null>();
+  const id = (path: string) => {
+    if (!ids.has(path)) {
+      let value: string | null;
+      try {
+        value = identity(path);
+      } catch {
+        value = null;
+      }
+      ids.set(path, value);
+    }
+    return ids.get(path) ?? null;
+  };
   const folders = workspaceFolders.map((folder) => ({ folder, real: real(folder) }));
+  const folderIds = new Set(workspaceFolders.map(id).filter((value): value is string => value !== null));
+  /** Whether the entry, or a folder above it, is a workspace folder by identity. Bounded by the entry's depth. */
+  const sameAsAWorkspaceFolder = (dir: string) => {
+    if (folderIds.size === 0) return false;
+    for (let current = p.resolve(dir); ; ) {
+      const value = id(current);
+      if (value !== null && folderIds.has(value)) return true;
+      const parent = p.dirname(current);
+      if (parent === current) return false;
+      current = parent;
+    }
+  };
   const insideWorkspace = (dir: string) => {
     const realDir = real(dir);
-    return folders.some(
-      (f) => isInside(dir, f.folder, platform) || isInside(realDir, f.real, platform) || isInside(realDir, f.folder, platform),
+    return (
+      folders.some(
+        (f) => isInside(dir, f.folder, platform) || isInside(realDir, f.real, platform) || isInside(realDir, f.folder, platform),
+      ) || sameAsAWorkspaceFolder(dir)
     );
   };
   const dirs = (get("PATH") ?? "")
@@ -87,6 +120,20 @@ export function isInside(path: string, folder: string, platform: NodeJS.Platform
 /** The real path, with links, junctions and 8.3 short names resolved by the OS. Throws for a missing path. */
 export function realPath(path: string): string {
   return realpathSync.native(path);
+}
+
+/**
+ * A folder's file identity, `dev:ino` from stat (links followed), or null when stat fails or reports
+ * no identity. Windows gives every spelling of a local folder, UNC included, the same volume serial
+ * number and file ID; `bigint` keeps a 64-bit file ID exact, and a 0 means the file system has none.
+ */
+export function folderIdentity(path: string): string | null {
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return dev === 0n || ino === 0n ? null : `${dev}:${ino}`;
+  } catch {
+    return null;
+  }
 }
 
 /** A regular file (following links) that, outside Windows, this process may execute. */

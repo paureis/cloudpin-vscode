@@ -5,7 +5,7 @@ import { join } from "node:path";
 import * as vscode from "vscode";
 import { Checker, TIMEOUT_MS } from "./checker";
 import { pickFolder } from "./folder";
-import { findCloudpin, isExecutableFile, realPath } from "./resolve";
+import { findCloudpin, folderIdentity, isExecutableFile, realPath } from "./resolve";
 import { childEnv, runFile } from "./run";
 import { RefreshScheduler } from "./scheduler";
 import { failedView, INSTALL_URL, type Kind, type View } from "./state";
@@ -43,6 +43,7 @@ export function activate(context: vscode.ExtensionContext): Api {
           workspaceFolders: fileFolders().map((folder) => folder.uri.fsPath),
           isFile: isExecutableFile,
           realpath: realPath,
+          identity: folderIdentity,
         }),
       run: (file, args, cwd) => runFile(file, args, { cwd, env: process.env, timeoutMs: TIMEOUT_MS }),
     }),

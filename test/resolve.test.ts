@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { findCloudpin, isInside } from "../src/resolve";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { findCloudpin, folderIdentity, isExecutableFile, isInside, realPath } from "../src/resolve";
 
 const files = (...paths: string[]) => {
   const set = new Set(paths);
@@ -16,8 +19,14 @@ const throws = (): string => {
   throw new Error("ENOENT");
 };
 
+/** A file system where no folder's identity is known. */
+const none = (): string | null => null;
+
+/** Folder identities: paths mapped to the same id are the same folder, however spelled. */
+const ids = (map: Record<string, string>) => (path: string) => map[path] ?? null;
+
 describe("findCloudpin on POSIX", () => {
-  const base = { platform: "linux" as const, workspaceFolders: [] as string[], realpath: same };
+  const base = { platform: "linux" as const, workspaceFolders: [] as string[], realpath: same, identity: none };
 
   it("skips an entry whose real path is inside a workspace folder (a symlink to the repository)", () => {
     const env = { PATH: "/home/dev/shortcut/bin:/usr/local/bin" };
@@ -82,7 +91,32 @@ describe("findCloudpin on POSIX", () => {
 });
 
 describe("findCloudpin on Windows", () => {
-  const base = { platform: "win32" as const, workspaceFolders: [] as string[], realpath: same };
+  const base = { platform: "win32" as const, workspaceFolders: [] as string[], realpath: same, identity: none };
+
+  it("skips a UNC spelling of a folder inside a workspace folder (\\\\localhost\\C$), found by file identity", () => {
+    const env = { PATH: "\\\\localhost\\C$\\work\\repo\\bin;C:\\npm", PATHEXT: ".CMD" };
+    const isFile = files("\\\\localhost\\C$\\work\\repo\\bin\\cloudpin.CMD", "C:\\npm\\cloudpin.CMD");
+    const identity = ids({ "C:\\work\\repo": "7:42", "\\\\localhost\\C$\\work\\repo": "7:42" });
+    const workspaceFolders = ["C:\\work\\repo"];
+    // Control: realpath leaves the UNC spelling as it is, so without identities the planted file wins.
+    expect(findCloudpin({ ...base, env, isFile, workspaceFolders })).toBe("\\\\localhost\\C$\\work\\repo\\bin\\cloudpin.CMD");
+    expect(findCloudpin({ ...base, env, isFile, identity, workspaceFolders })).toBe("C:\\npm\\cloudpin.CMD");
+  });
+
+  it("matches identities only when both sides are known", () => {
+    const env = { PATH: "\\\\127.0.0.1\\C$\\tools\\bin;C:\\npm", PATHEXT: ".CMD" };
+    const isFile = files("\\\\127.0.0.1\\C$\\tools\\bin\\cloudpin.CMD", "C:\\npm\\cloudpin.CMD");
+    // A different folder, and an identity lookup that throws, change nothing.
+    const other = ids({ "C:\\work\\repo": "7:42", "\\\\127.0.0.1\\C$\\tools": "7:43" });
+    const failing = (): string | null => {
+      throw new Error("EPERM");
+    };
+    for (const identity of [other, failing]) {
+      expect(findCloudpin({ ...base, env, isFile, identity, workspaceFolders: ["C:\\work\\repo"] })).toBe(
+        "\\\\127.0.0.1\\C$\\tools\\bin\\cloudpin.CMD",
+      );
+    }
+  });
 
   it("drops \\\\?\\ and \\\\.\\ device-path entries, whatever their slashes", () => {
     const env = { PATH: "\\\\?\\C:\\work\\repo\\bin;\\\\.\\C:\\work\\repo\\bin;//?/C:/x;C:\\npm", PATHEXT: ".CMD" };
@@ -156,6 +190,45 @@ describe("findCloudpin on Windows", () => {
     expect(findCloudpin({ ...base, env, isFile })).toBe("c:\\work\\REPO\\node_modules\\.bin\\cloudpin.CMD");
     expect(findCloudpin({ ...base, env, isFile, workspaceFolders: ["C:\\Work\\repo"] })).toBe("C:\\npm\\cloudpin.CMD");
   });
+});
+
+describe("findCloudpin on the real file system", () => {
+  let root: string | undefined;
+  afterEach(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+    root = undefined;
+  });
+
+  it.runIf(process.platform === "win32")(
+    "skips a \\\\localhost\\C$ spelling of a workspace subfolder (skips itself if the admin share is unreachable)",
+    (ctx) => {
+      root = realpathSync.native(mkdtempSync(join(tmpdir(), "cloudpin-vscode-unc-")));
+      const workspace = join(root, "repo");
+      const planted = join(workspace, "bin");
+      const npm = join(root, "npm");
+      mkdirSync(planted, { recursive: true });
+      mkdirSync(npm);
+      writeFileSync(join(planted, "cloudpin.cmd"), "@echo planted\r\n");
+      writeFileSync(join(npm, "cloudpin.cmd"), "@echo real\r\n");
+      const unc = `\\\\localhost\\${root[0]}$${planted.slice(2)}`;
+      if (!isExecutableFile(join(unc, "cloudpin.cmd"))) {
+        ctx.skip("\\\\localhost\\<drive>$ admin share is not reachable on this machine");
+      }
+      const input = {
+        env: { PATH: `${unc};${npm}`, PATHEXT: ".CMD" },
+        platform: "win32" as const,
+        isFile: isExecutableFile,
+        realpath: realPath,
+      };
+      // Control: with no workspace folder open, the UNC spelling's planted file is the one found.
+      expect(findCloudpin({ ...input, workspaceFolders: [], identity: folderIdentity })?.toLowerCase()).toBe(
+        join(unc, "cloudpin.CMD").toLowerCase(),
+      );
+      expect(findCloudpin({ ...input, workspaceFolders: [workspace], identity: folderIdentity })?.toLowerCase()).toBe(
+        join(npm, "cloudpin.CMD").toLowerCase(),
+      );
+    },
+  );
 });
 
 describe("isInside", () => {
