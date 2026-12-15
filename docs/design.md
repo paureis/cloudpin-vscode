@@ -92,9 +92,11 @@ for while one runs is run once after it (coalesced).
   a fake `cloudpin` on PATH, and creates its item) runs by hand and on the release tag, not on PRs.
 - Release: a `vX.Y.Z` tag builds the .vsix, attaches it to a GitHub Release with `SHA256SUMS`, and a `publish` job in
   the protected environment `marketplace` (required reviewer: the owner) publishes to both registries.
-  - VS Code Marketplace: Azure DevOps global PATs retire on 2026-12-01, so no PAT. Use `vsce publish --oidc` (trusted
-    publishing, vsce README) if the Marketplace offers the policy UI by then, otherwise `--azure-credential` with an
-    Entra workload identity. Set up with the owner before the first release (publisher account first).
+  - VS Code Marketplace: Azure DevOps global PATs were retired on 2026-12-01, so no PAT and no secret. The job
+    publishes with GitHub Trusted Publishing: `id-token: write` and `vsce publish --oidc` (vsce 4.1.1), as the VS Code
+    publishing docs recommend for GitHub Actions (read 2026-12-14). The publisher's Trusted Publishing policy names
+    this repository, workflow `release.yml` and environment `marketplace`; renaming any of them needs the policy
+    updated. Unverified until the first real release.
   - Open VSX: the first version needs an access token (environment secret); after it, trusted publishing
     (`ovsx publish --trusted-publishing`, bound to the workflow and environment) and the token is deleted.
   - Until those accounts exist the release job only builds and attaches the .vsix.

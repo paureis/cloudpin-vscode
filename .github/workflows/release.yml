@@ -130,32 +130,27 @@ jobs:
         working-directory: ${{ runner.temp }}/release-assets
         run: sha256sum --check SHA256SUMS
 
-      # VS Code Marketplace. Azure DevOps global PATs retire on 2026-12-01, so no PAT:
-      # vsce 4.0.0 has no --oidc flag (checked with `vsce publish --help`, 2026-10-18), so
-      # this uses --azure-credential with a Microsoft Entra workload identity federated
-      # to this workflow and environment (azure/login, OIDC).
-      # UNVERIFIED: the Entra app registration, its federated credential for
-      # environment "marketplace", and that identity's rights on the paureis publisher
-      # are not set up yet; nothing here has run. Variables AZURE_CLIENT_ID and
-      # AZURE_TENANT_ID hold the app's IDs (not secrets).
-      - name: Azure login (workload identity)
-        if: vars.PUBLISH_MARKETPLACE == 'true'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
+      # VS Code Marketplace, by GitHub Trusted Publishing: no PAT and no secret. Azure
+      # DevOps global PATs were retired on 2026-12-01; for GitHub Actions the VS Code
+      # docs (code.visualstudio.com/api/working-with-extensions/publishing-extension,
+      # read 2026-12-14) say to use Trusted Publishing: `id-token: write` on the job and
+      # `vsce publish --oidc` (the lockfile pins vsce 4.1.1, which has it). vsce trades
+      # GitHub's OIDC token for a Marketplace credential that lasts 15 minutes, and each
+      # OIDC token can be exchanged only once. The publisher's Trusted Publishing policy
+      # names this repository, workflow release.yml and environment "marketplace";
+      # renaming any of them breaks publishing until the policy is updated.
+      # UNVERIFIED: nothing here has run against the Marketplace; the first real
+      # release is the first test.
       - name: Publish to the VS Code Marketplace
         if: vars.PUBLISH_MARKETPLACE == 'true'
-        run: npx vsce publish --azure-credential --packagePath "$RUNNER_TEMP"/release-assets/*.vsix
+        run: npx vsce publish --oidc --packagePath "$RUNNER_TEMP"/release-assets/*.vsix
 
       # Open VSX. The first version needs an access token (environment secret
       # OVSX_PAT, read by ovsx from the environment, never on the command line);
       # after that, trusted publishing bound to this workflow and environment, and
       # the token is deleted.
-      # UNVERIFIED: the open-vsx.org namespace, the token, and the exact
-      # trusted-publishing flag of ovsx (written here as --trusted-publishing, per
-      # docs/design.md) have not been checked against a real publish. ovsx is pinned
+      # UNVERIFIED: the open-vsx.org namespace and the token do not exist yet, and
+      # ovsx 1.2.0's --trusted-publishing flag has not been tried in a real publish. ovsx is pinned
       # to an exact version older than two weeks, but npx resolves its own
       # dependencies without a lockfile.
       - name: Publish to Open VSX
